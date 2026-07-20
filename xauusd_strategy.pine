@@ -1,0 +1,111 @@
+//@version=5
+// =====================================================================
+//  XAUUSD AI Analyst — data feeder for the Python backend
+//  Purpose: detect basic conditions and send a STRUCTURED JSON alert
+//           (via webhook) that the FastAPI backend then scores.
+//
+//  This indicator does NOT decide BUY/SELL. It only reports the raw
+//  facts (trend, structure, indicators). The final decision + scoring
+//  happens in Python — exactly as the architecture requires.
+//
+//  HOW TO USE:
+//   1. Add this to an XAUUSD chart (recommended chart timeframe: 15m).
+//   2. Create an Alert -> Condition: "XAUUSD AI Analyst" -> "Any alert() function call".
+//   3. Set the webhook URL to  https://YOUR_DOMAIN/webhook/tradingview
+//   4. Leave the message box empty (the alert() call sends the JSON).
+//   5. Edit the "secret" input below to match WEBHOOK_SECRET in your .env.
+// =====================================================================
+indicator("XAUUSD AI Analyst", overlay = true)
+
+// ---------------- Inputs ----------------
+secret = input.string("change_me_to_a_long_random_string", "Webhook secret")
+
+// ---------------- Indicators ----------------
+ema50  = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+rsi    = ta.rsi(close, 14)
+atr    = ta.atr(14)
+
+// Higher timeframe trends via EMA slope/relationship.
+f_trend(tf) =>
+    e50  = request.security(syminfo.tickerid, tf, ta.ema(close, 50))
+    e200 = request.security(syminfo.tickerid, tf, ta.ema(close, 200))
+    e50 > e200 ? "bullish" : e50 < e200 ? "bearish" : "neutral"
+
+trend_d1 = f_trend("D")
+trend_h4 = f_trend("240")
+trend_h1 = f_trend("60")
+
+// ---------------- Simple structure / liquidity heuristics ----------------
+// NOTE: these are lightweight proxies. Replace with your own SMC logic
+// or a dedicated library for production-grade detection.
+swingHigh = ta.pivothigh(high, 5, 5)
+swingLow  = ta.pivotlow(low, 5, 5)
+
+var float lastSwingHigh = na
+var float lastSwingLow  = na
+if not na(swingHigh)
+    lastSwingHigh := swingHigh
+if not na(swingLow)
+    lastSwingLow := swingLow
+
+// Break of Structure: close beyond the last confirmed swing.
+bosUp   = not na(lastSwingHigh) and close > lastSwingHigh
+bosDown = not na(lastSwingLow)  and close < lastSwingLow
+marketStructure = (bosUp or bosDown) ? "BOS" : "none"
+
+// Liquidity sweep proxy: wick pierces prior swing then closes back inside.
+liqSweep = (not na(lastSwingLow)  and low  < lastSwingLow  and close > lastSwingLow) or (not na(lastSwingHigh) and high > lastSwingHigh and close < lastSwingHigh)
+
+// Fair Value Gap proxy (3-candle imbalance).
+fvgUp   = low > high[2]
+fvgDown = high < low[2]
+fvg     = fvgUp or fvgDown
+
+// Premium / Discount relative to the recent range.
+hh = ta.highest(high, 50)
+ll = ta.lowest(low, 50)
+mid = (hh + ll) / 2
+premiumDiscount = close > mid ? "premium" : close < mid ? "discount" : "equilibrium"
+
+// Support / resistance = recent range extremes.
+support    = ll
+resistance = hh
+
+// Entry confirmation proxy: momentum candle in trend direction.
+entryConfirm = (close > open and trend_h1 == "bullish") or (close < open and trend_h1 == "bearish")
+
+// ---------------- Build JSON payload ----------------
+json = '{' +
+     '"secret":"'            + secret                          + '",' +
+     '"symbol":"XAUUSD",'                                            +
+     '"timeframe":"'         + timeframe.period                + '",' +
+     '"current_price":'      + str.tostring(close)             + ',' +
+     '"trend_d1":"'          + trend_d1                        + '",' +
+     '"trend_h4":"'          + trend_h4                        + '",' +
+     '"trend_h1":"'          + trend_h1                        + '",' +
+     '"market_structure":"'  + marketStructure                 + '",' +
+     '"liquidity_sweep":'    + str.tostring(liqSweep)          + ',' +
+     '"fvg":'                + str.tostring(fvg)               + ',' +
+     '"order_block":'        + str.tostring(fvg)               + ',' +
+     '"premium_discount":"'  + premiumDiscount                 + '",' +
+     '"entry_confirmation":' + str.tostring(entryConfirm)      + ',' +
+     '"rsi":'                + str.tostring(rsi)               + ',' +
+     '"ema_50":'             + str.tostring(ema50)             + ',' +
+     '"ema_200":'            + str.tostring(ema200)            + ',' +
+     '"atr":'                + str.tostring(atr)               + ',' +
+     '"support":'            + str.tostring(support)           + ',' +
+     '"resistance":'         + str.tostring(resistance)        +
+     '}'
+
+// ---------------- Fire the alert ----------------
+// Only alert when SOMETHING interesting happens, to avoid spamming.
+triggerCondition = marketStructure == "BOS" or liqSweep or fvg
+if triggerCondition
+    alert(json, alert.freq_once_per_bar_close)
+
+// ---------------- Visuals (optional) ----------------
+plot(ema50,  "EMA 50",  color = color.new(color.orange, 0))
+plot(ema200, "EMA 200", color = color.new(color.blue, 0))
+plotshape(bosUp,   title = "BOS Up",   style = shape.triangleup,   location = location.belowbar, color = color.green, size = size.tiny)
+plotshape(bosDown, title = "BOS Down", style = shape.triangledown, location = location.abovebar, color = color.red,   size = size.tiny)
